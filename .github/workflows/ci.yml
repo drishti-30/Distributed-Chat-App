@@ -1,0 +1,28 @@
+name: Java and Chat Integration CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  compile-and-integration-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile Java application
+        run: |
+          mkdir -p out
+          javac -d out src/main/java/com/chatapp/server/ChatServer.java src/main/java/com/chatapp/client/ChatClient.java
+      - name: Run two-client integration test
+        run: python -m unittest discover -s tests -v
