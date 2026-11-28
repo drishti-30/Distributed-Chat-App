@@ -1,51 +1,65 @@
 package com.chatapp.client;
-import java.io.*;
-import java.net.*;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.net.Socket;
+import java.util.Scanner;
+
+/**
+ * Console client for the distributed chat application.
+ * One background thread receives broadcasts while the main thread sends messages.
+ */
 public class ChatClient {
     private static final String SERVER_ADDRESS = "127.0.0.1";
     private static final int SERVER_PORT = 5000;
-    public static void main (String[] args){
-        try (
-                // connection creation
-                //client ne server ko call kiya
-                Socket socket = new Socket(SERVER_ADDRESS, SERVER_PORT);
-                //yeh server se data receive karta hai read karta hai
-                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-                //yeh server ko data bhejta hai write karta hai
-                PrintWriter out = new PrintWriter(socket.getOutputStream(), true);
-                //console is for user se input lene ke liye
-                BufferedReader console = new BufferedReader(new InputStreamReader(System.in));
-        ){
-            System.out.println("connected to server.");
-            System.out.println("server says:" + in.readLine());
 
-            String userInput;
-            // this where conversation starts
+    public static void main(String[] args) {
+        try (Socket socket = new Socket(SERVER_ADDRESS, SERVER_PORT);
+             BufferedReader serverInput = new BufferedReader(
+                     new InputStreamReader(socket.getInputStream()));
+             PrintWriter serverOutput = new PrintWriter(socket.getOutputStream(), true);
+             Scanner console = new Scanner(System.in)) {
 
-            System.out.println("enter your name: ");
-            String name = console.readLine();
-            out.println(name);
+            System.out.println("Connected to chat server.");
+            System.out.print("Enter your name: ");
+            String name = console.nextLine().trim();
 
-            while (true){
-                System.out.println("you: ");
-                //user se input le raha hai user types the message
-                userInput = console.readLine();
-                //agar user input null hai to break kar do loop se
-                if (userInput == null) break;
-
-                //user input ko server ko bhej do
-                out.println(userInput);
-                //ab client server ke reply ka wait kar raha hai and server se response receive kar raha hai
-                String serverResponse = in.readLine();
-                //agar server response null hai to break kar do loop se
-                if (serverResponse == null) break;
-                //server response ko print kar do
-                System.out.println("server: " + serverResponse);
-
+            if (name.isEmpty()) {
+                System.out.println("Name cannot be empty.");
+                return;
             }
-        }catch (IOException e ){
-            System.err.println("client error: " + e.getMessage());
+            serverOutput.println(name);
+
+            Thread receiver = new Thread(() -> {
+                try {
+                    String message;
+                    while ((message = serverInput.readLine()) != null) {
+                        System.out.println();
+                        System.out.println(message);
+                        System.out.print("> ");
+                    }
+                } catch (IOException e) {
+                    System.err.println("Connection closed: " + e.getMessage());
+                }
+            }, "chat-message-receiver");
+
+            receiver.setDaemon(true);
+            receiver.start();
+
+            System.out.println("Type messages and press Enter. Type 'exit' to leave.");
+            while (console.hasNextLine()) {
+                System.out.print("> ");
+                String message = console.nextLine();
+                serverOutput.println(message);
+
+                if ("exit".equalsIgnoreCase(message.trim())) {
+                    break;
+                }
+            }
+        } catch (IOException e) {
+            System.err.println("Unable to connect to chat server: " + e.getMessage());
         }
     }
 }
