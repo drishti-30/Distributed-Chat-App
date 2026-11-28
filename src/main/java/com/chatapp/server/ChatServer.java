@@ -1,121 +1,115 @@
 package com.chatapp.server;
 
-
-import java.io.*;
-import java.net.*;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-//instead of creating threads manually , you use thread pool to manage the threads
-//runs multiple clients at the same time
-// handles tasks in the background
-//ExecutorService pool = Executors.newFixedThreadPool(5);
-//pool.execute(() -> handleClient(socket));
-
 import java.util.concurrent.Executors;
-// helps to create executorservice easily
-public class ChatServer  {
-    // these are for the class every clientHandler can access these all
-    // these are not spcific to any object
-    //1.
-    private static final int MAX_CLIENTS = 50;// maximum number of clients that can connect to the server at the same time
-    private static final int PORT = 5000;// port number on which the server runs.// client connects to this port
-    private static final ExecutorService pool = Executors.newFixedThreadPool(MAX_CLIENTS);
-    private static final Set<ClientHandler> clients = ConcurrentHashMap.newKeySet();
-    //creates the thread pool to handle multiple task
 
-    public static void main(String[] args){
-        //entry point of the server appication
+/**
+ * Multi-client TCP chat server.
+ * Each accepted client is handled by a worker from a bounded thread pool.
+ */
+public class ChatServer {
+    private static final int PORT = 5000;
+    private static final int MAX_CLIENTS = 50;
+
+    private static final ExecutorService clientPool =
+            Executors.newFixedThreadPool(MAX_CLIENTS);
+    private static final Set<ClientHandler> clients =
+            ConcurrentHashMap.newKeySet();
+
+    public static void main(String[] args) {
+        System.out.println("Starting chat server on port " + PORT);
+
         try (ServerSocket serverSocket = new ServerSocket(PORT)) {
-            System.out.println("Server started on the port" + PORT);
-            while (true) {
-                try{
-                    //client connects
-                    //accept run()
-                    Socket clientSocket = serverSocket.accept();
-                    System.out.println("New client connected:" + clientSocket.getInetAddress());
-                    // port par connect karne ke baad client handler create kiya new object
-                    // har client ka apna
-                    // socket out and run() thread hoga
-                    ClientHandler clientHandler = new ClientHandler(clientSocket);
-                    //client set me add hua
-                    clients.add(clientHandler);
-                    //client handler ko thread pool me execute kar diya
-                    //thread pool ne run() start kar diya client handler ka
-                    pool.execute(clientHandler);
+            while (!serverSocket.isClosed()) {
+                Socket socket = serverSocket.accept();
 
+                try {
+                    // Construct streams before publishing the handler to other threads.
+                    ClientHandler handler = new ClientHandler(socket);
+                    clients.add(handler);
+                    clientPool.execute(handler);
+                    System.out.println("Client connected: " + socket.getRemoteSocketAddress());
                 } catch (IOException e) {
-                    System.err.println("error accepting client :" + e.getMessage());
+                    System.err.println("Could not initialize client: " + e.getMessage());
+                    socket.close();
                 }
             }
-        } catch (IOException e ) {
-            System.err.println("server error:" + e.getMessage());
-        }
-    }
-    //1.
-    private static synchronized void broadcast(String message, ClientHandler sender) {
-        for (ClientHandler client : clients) {
-            if (client != sender) {
-                client.out.println(message);
-            }
+        } catch (IOException e) {
+            System.err.println("Chat server stopped: " + e.getMessage());
+        } finally {
+            clientPool.shutdownNow();
         }
     }
 
-    private static synchronized void removeClient(ClientHandler client) {
-        clients.remove(client);
+    private static void broadcast(String message) {
+        for (ClientHandler client : clients) {
+            client.send(message);
+        }
     }
 
     private static class ClientHandler implements Runnable {
         private final Socket socket;
-        private PrintWriter out;
-        public ClientHandler(Socket socket) {
+        private final BufferedReader input;
+        private final PrintWriter output;
+        private String clientName = "Anonymous";
+
+        private ClientHandler(Socket socket) throws IOException {
             this.socket = socket;
+            this.input = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream()));
+            this.output = new PrintWriter(socket.getOutputStream(), true);
+        }
+
+        private void send(String message) {
+            output.println(message);
+            if (output.checkError()) {
+                System.err.println("Message delivery failed for " + clientName);
+            }
         }
 
         @Override
         public void run() {
-            //streams initialize hue
-            try (
-                    //client se data receive karne ke liye input stream create kiya
-                    BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
-            ){
-                //client ko data bhejne ke liye output stream create kiya
-                out = new PrintWriter(socket.getOutputStream(), true);
-                //client ko welcome message bheja
-                //yahan thread wait karega jab tak client name nhi bhejta
-                //it's a blocking call
-                out.println("enter your name: ");
-                String clientName = in.readLine();
-                System.out.println("Client name: " + clientName);
+            try {
+                send("Welcome. Please enter your name.");
+                String requestedName = input.readLine();
 
+                if (requestedName == null || requestedName.trim().isEmpty()) {
+                    return;
+                }
 
-                // this method will send message to all clients connected to the server
-                // you can maintain a list of client handlers and iterate through them to send messages
-
-                ChatServer.broadcast( clientName + " joined (" + clients.size() + " users online)",this);
+                clientName = requestedName.trim();
+                broadcast(clientName + " joined the chat.");
 
                 String message;
-                while ((message = in.readLine()) != null) {
-                    if (message.equalsIgnoreCase("exit")) break;
-                    System.out.println(clientName + ": " + message);
-                    ChatServer.broadcast(clientName + ": " + message, this);
+                while ((message = input.readLine()) != null) {
+                    if ("exit".equalsIgnoreCase(message.trim())) {
+                        break;
+                    }
+                    if (!message.trim().isEmpty()) {
+                        // Echo to every connected client, including the sender.
+                        broadcast(clientName + ": " + message);
+                    }
                 }
-
-            } catch (IOException e){
-                System.err.println("client handler error:" + e.getMessage());
-            }   finally {
-                ChatServer.removeClient(this);
-                ChatServer.broadcast("A client has left the chat", this);
-
+            } catch (IOException e) {
+                System.err.println("Connection error for " + clientName + ": " + e.getMessage());
+            } finally {
+                clients.remove(this);
                 try {
                     socket.close();
-                    System.out.println("Client disconnect: " + socket.getInetAddress());
                 } catch (IOException e) {
-                    System.err.println("Error closing socket: " + e.getMessage());
+                    System.err.println("Error closing client socket: " + e.getMessage());
                 }
+                broadcast(clientName + " left the chat.");
+                System.out.println("Client disconnected: " + clientName);
             }
         }
-
     }
 }
-
